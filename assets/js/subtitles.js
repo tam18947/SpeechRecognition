@@ -19,6 +19,7 @@
   const AVAILABILITY_TIMEOUT = 3000;
   const TRANSLATOR_READY_TIMEOUT = 5000;
   const NOTICE_DURATION = 6000;
+  const PANEL_DURATION = 5000; // タップで出した操作パネルを、操作がないとき隠すまでの時間
   const STORAGE_KEY = 'speech-subtitles/settings';
 
   const DEFAULTS = {
@@ -60,6 +61,7 @@
 
   const $ = (id) => document.getElementById(id);
   const ui = {
+    controls: $('controls'),
     toggle: $('toggle'),
     clear: $('clear'),
     download: $('download'),
@@ -110,6 +112,7 @@
   let utteranceStartedAt = null; // 認識中の発言の最初の結果が届いた時刻
   let silenceTimer = 0;
   let noticeTimer = 0;
+  let panelTimer = 0;
   /** 一時的なエラーの種類 → 操作パネルの状態表示に出す文 */
   const statusNotes = new Map();
   let wakeLock = null;
@@ -324,6 +327,8 @@
     ui.dictionary.addEventListener('input', () => setResult(ui.dictionaryResult, ''));
     ui.dialogForm.addEventListener('submit', saveSettingsDialog);
 
+    bindPanelEvents();
+
     // 折り返し位置が変わるので、保持していた高さはいったん手放す
     window.addEventListener('resize', releaseHeight);
 
@@ -362,6 +367,7 @@
     resetSilenceTimer();
     requestWakeLock();
     updateControls();
+    setPanelOpen(false);
   }
 
   function stop() {
@@ -981,6 +987,54 @@
     document.body.classList.toggle('has-warning', statusNotes.size > 0);
     ui.download.disabled = transcript.length === 0;
     ui.clear.disabled = transcript.length === 0 && ui.lines.childElementCount === 0;
+  }
+
+  const isTouch = () => document.body.classList.contains('is-touch');
+
+  /** 認識中の操作パネルの表示。マウスでは CSS の :hover、タッチでは画面のタップで開閉する */
+  function bindPanelEvents() {
+    const setTouch = (touch) => document.body.classList.toggle('is-touch', touch);
+    setTouch(matchMedia('(hover: none)').matches);
+    // タッチとマウスの両方が使える端末もあるため、実際の操作に合わせて切り替える
+    document.addEventListener('pointerdown', (event) => setTouch(event.pointerType !== 'mouse'), true);
+
+    document.addEventListener('click', (event) => {
+      if (!listening || !isTouch() || event.target.closest('.controls, dialog')) return;
+      setPanelOpen(!ui.controls.classList.contains('is-open'));
+    });
+
+    // 操作している間は隠さない
+    const extend = () => {
+      if (ui.controls.classList.contains('is-open')) setPanelOpen(true);
+    };
+    for (const type of ['pointerdown', 'input', 'change']) ui.controls.addEventListener(type, extend);
+    ui.dialog.addEventListener('close', extend);
+    // 選び終わった select のフォーカスを外し、時間がたてば隠れるようにする
+    ui.controls.addEventListener('change', (event) => {
+      if (listening && isTouch()) event.target.blur();
+    });
+
+    // クリックしたボタンにフォーカスが残ると、マウスを離しても隠れないため外す。
+    // 選択肢を開いている最中の select と、キーボードでのフォーカスはそのままにする
+    ui.controls.addEventListener('pointerleave', (event) => {
+      const focused = document.activeElement;
+      if (event.pointerType !== 'mouse' || !ui.controls.contains(focused)) return;
+      if (!focused.matches('select, :focus-visible')) focused.blur();
+    });
+  }
+
+  /** タッチ操作のときの操作パネルの開閉。開いたあとは、操作がなければ自動で隠す */
+  function setPanelOpen(open) {
+    clearTimeout(panelTimer);
+    ui.controls.classList.toggle('is-open', open);
+    if (open) {
+      panelTimer = setTimeout(() => {
+        // 設定画面や選択肢を開いている間は待つ
+        setPanelOpen(ui.dialog.open || ui.controls.contains(document.activeElement?.closest('select')));
+      }, PANEL_DURATION);
+    } else if (listening && isTouch() && ui.controls.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
   }
 
   /**

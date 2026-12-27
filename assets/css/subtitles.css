@@ -73,11 +73,21 @@ body[data-outline="thick"] .screen {
   transition: opacity 0.2s ease;
 }
 
-/* 認識中はマウスを乗せたとき・フォーカス時だけ表示する */
-@media (hover: hover) {
-  .is-listening .controls:not(:hover, :focus-within) {
-    opacity: 0;
-  }
+/* 認識中は隠す。マウスでは乗せたとき・フォーカス時だけ表示する */
+.is-listening:not(.is-touch) .controls:not(:hover, :focus-within) {
+  opacity: 0;
+}
+
+/* タッチ操作では画面のタップで開閉する（.is-open）。隠れている間は誤ってボタンを押さないようにする */
+.is-listening.is-touch .controls:not(.is-open, :has(:focus-visible)) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* iOS では cursor: pointer がないと、文字のない場所のタップで click が発生しない */
+.is-listening.is-touch {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .controls__group {
