@@ -15,6 +15,10 @@
   const MAX_VISIBLE_ENTRIES = 100;
   const RESTART_DELAY_MIN = 250;
   const RESTART_DELAY_MAX = 8000;
+  const METER_INTERVAL = 100;
+  const METER_MIN_DB = -60; // 音量バーの左端にあたる音量
+  const METER_SILENT_PEAK = 1e-5; // これ未満は、静かなのではなく音が届いていないとみなす
+  const METER_SILENT_DURATION = 10000;
   const TRANSLATE_TIMEOUT = 15000;
   const AVAILABILITY_TIMEOUT = 3000;
   const TRANSLATOR_READY_TIMEOUT = 5000;
@@ -67,6 +71,8 @@
     download: $('download'),
     statusText: $('statusText'),
     statusNote: $('statusNote'),
+    meter: $('meter'),
+    meterBar: $('meterBar'),
     source: $('source'),
     target: $('target'),
     translateStatus: $('translateStatus'),
@@ -116,6 +122,7 @@
   /** 一時的なエラーの種類 → 操作パネルの状態表示に出す文 */
   const statusNotes = new Map();
   let wakeLock = null;
+  let meter = null; // 音量の測定中は { stream, context, timer }
 
   /** 言語ペア → ブラウザ内蔵翻訳の利用可否 / Translator インスタンス（いずれも Promise） */
   const availabilityCache = new Map();
@@ -329,6 +336,13 @@
 
     bindPanelEvents();
 
+    // マイクをつなぎ替えたら、新しいマイクで測り直す
+    navigator.mediaDevices?.addEventListener('devicechange', () => {
+      if (!listening) return;
+      stopMeter();
+      startMeter();
+    });
+
     // 折り返し位置が変わるので、保持していた高さはいったん手放す
     window.addEventListener('resize', releaseHeight);
 
@@ -351,6 +365,8 @@
     r.maxAlternatives = 1;
     r.onresult = handleResult;
     r.onerror = handleError;
+    // 認識を優先し、認識がマイクを使い始めてから音量を測る
+    r.onaudiostart = startMeter;
     r.onend = handleEnd;
     return r;
   }
@@ -376,6 +392,7 @@
     clearTimeout(silenceTimer);
     recognition?.stop();
     releaseWakeLock();
+    stopMeter();
     statusNotes.clear();
     updateControls();
   }
@@ -471,6 +488,92 @@
   function releaseWakeLock() {
     wakeLock?.release().catch(() => {});
     wakeLock = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // マイクの音量バー（認識とは別にマイクを開いて音量だけを測る。録音・送信はしない）
+  // ---------------------------------------------------------------------------
+
+  /** スマホ・タブレットでは、認識とマイクを取り合うおそれがあるため測らない */
+  function isMobile() {
+    return /Android|iPhone|iPad|iPod/.test(navigator.userAgent)
+      || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  }
+
+  /** 測れないときはバーを出さないだけにして、認識には影響させない */
+  async function startMeter() {
+    if (!listening || meter || isMobile()) return;
+    const current = { stream: null, context: null, timer: 0 };
+    meter = current;
+    try {
+      // マイクの許可を二重に求めないよう、許可済みのときだけ使う
+      const permission = await navigator.permissions.query({ name: 'microphone' });
+      if (permission.state !== 'granted') throw new Error('Microphone permission is not granted');
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      if (meter !== current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      current.stream = stream;
+      current.context = new AudioContext();
+      const analyser = current.context.createAnalyser();
+      current.context.createMediaStreamSource(stream).connect(analyser);
+      const [track] = stream.getAudioTracks();
+      track.onended = () => {
+        if (meter !== current) return;
+        stopMeter();
+        reportTransient('mic', t('noteMicLost'));
+      };
+      ui.meter.title = `${t('micLevel')}: ${track.label}`;
+      ui.meter.setAttribute('aria-label', ui.meter.title);
+      ui.meter.hidden = false;
+      clearStatusNote('mic');
+      watchLevel(current, analyser);
+    } catch (err) {
+      console.warn(err);
+      if (meter === current) stopMeter();
+    }
+  }
+
+  function watchLevel(current, analyser) {
+    const samples = new Float32Array(analyser.fftSize);
+    let heardAt = Date.now();
+    current.timer = setInterval(() => {
+      if (current.context.state !== 'running') {
+        heardAt = Date.now();
+        return;
+      }
+      analyser.getFloatTimeDomainData(samples);
+      let sum = 0;
+      let peak = 0;
+      for (const value of samples) {
+        sum += value * value;
+        peak = Math.max(peak, Math.abs(value));
+      }
+      if (peak >= METER_SILENT_PEAK) {
+        heardAt = Date.now();
+        clearStatusNote('mic');
+      } else if (Date.now() - heardAt >= METER_SILENT_DURATION && !statusNotes.has('mic')) {
+        reportTransient('mic', t('noteSilent'));
+      }
+      if (!ui.controls.matches(isTouch() ? '.is-open' : ':hover, :focus-within')) return;
+      const db = 10 * Math.log10(sum / samples.length || Number.MIN_VALUE);
+      const level = Math.min(1, Math.max(0, 1 - db / METER_MIN_DB));
+      ui.meterBar.style.transform = `scaleX(${level.toFixed(2)})`;
+    }, METER_INTERVAL);
+  }
+
+  function stopMeter() {
+    if (!meter) return;
+    const { stream, context, timer } = meter;
+    meter = null;
+    clearInterval(timer);
+    stream?.getTracks().forEach((track) => track.stop());
+    context?.close();
+    ui.meter.hidden = true;
+    ui.meterBar.style.transform = '';
   }
 
   // ---------------------------------------------------------------------------

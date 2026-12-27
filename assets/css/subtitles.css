@@ -221,6 +221,28 @@ input[type="range"] {
   display: none;
 }
 
+/* マイクの音量 */
+.meter {
+  width: 80px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.meter[hidden] {
+  display: none;
+}
+
+.meter__bar {
+  display: block;
+  height: 100%;
+  background: var(--live);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.1s linear;
+}
+
 @keyframes pulse {
   50% { opacity: 0.35; }
 }
